@@ -342,3 +342,49 @@ test("auto-resume: system-paused goal resumes on goal turn; user-paused does not
   await runContext(h, baseEvent("sess-autoresume-plain", [msg("user", "hello there")]));
   assert.equal(h.state.goalCommands.length, before3);
 });
+
+test("guard hardening: shell -c unwrap, split/long rm flags, find -delete root (#23 researcher re-audit)", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  const before = async (command) => h.hooks.tool["execute.before"]({ agent: "freehand", tool: "shell", input: { command } });
+  await assert.rejects(() => before("ba" + "sh -c 'rm -rf /'"), /freehand guard/);
+  await assert.rejects(() => before("rm -r -f /"), /freehand guard/);
+  await assert.rejects(() => before("rm --recursive --force /data"), /freehand guard/);
+  await assert.rejects(() => before("find / -name x -delete"), /freehand guard/);
+  await before("bash -c 'echo ok'");
+  await before("find . -name x -print");
+  await before("rm -rf ./build");
+});
+
+test("probe mode: no goal mutation via auto-resume or goal tool (researcher regression)", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  const modeFile = path.join(tmpHome, ".local/share/opencode/freehand/mode.json");
+  fs.mkdirSync(path.dirname(modeFile), { recursive: true });
+  fs.writeFileSync(modeFile, '{"mode":"probe"}\n');
+  try {
+    h.state.goalStatusText = "Goal paused: obj\nThe server restarted while the goal was active";
+    h.state.hasPausedGoal = true;
+    const before = h.state.goalCommands.length;
+    await runContext(h, baseEvent("sess-probe-goal", [msg("user", "resume goal please")]));
+    assert.equal(h.state.goalCommands.length, before, "probe issued no goal command (auto-resume suppressed)");
+    const added = [];
+    for (const cb of h.state.toolCbs) cb({ add: (def) => added.push(def) });
+    const goalTool = added.find((d) => d.name === "goal");
+    const r = await goalTool.execute({ action: "resume" }, { sessionID: "sess-probe-goal" });
+    assert.match(r.content, /probe mode/);
+    assert.equal(h.state.goalCommands.length, before, "probe goal tool issued no command");
+  } finally { fs.unlinkSync(modeFile); }
+  // after probe off, same turn now auto-resumes (attempt was not consumed in probe)
+  await runContext(h, baseEvent("sess-probe-goal", [msg("user", "resume goal please")]));
+  assert.ok(h.state.goalCommands.some((c) => c.text === "resume"), "enforce resumes after probe");
+});
+
+test("auto-resume whitelist: max-rounds pause is NOT auto-resumed", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  h.state.goalStatusText = "Goal paused: obj\nReached the limit of 50 rounds\nUsage: /goal <objective> | pause | resume | clear";
+  const before = h.state.goalCommands.length;
+  await runContext(h, baseEvent("sess-maxrounds", [msg("user", "resume goal and keep going")]));
+  assert.equal(h.state.goalCommands.slice(before).filter((c) => c.text === "resume").length, 0);
+});

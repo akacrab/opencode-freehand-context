@@ -44,8 +44,28 @@ const CATASTROPHIC_PATTERNS = [
 // VAR=val assignments). Mentions inside quotes/heredocs/code being written
 // (documentation examples, a heredoc body) pass; only real invocations at
 // segment starts are blocked.
-function catastrophicReason(cmd) {
+function catastrophicReason(cmd, depth = 0) {
   if (typeof cmd !== "string") return null;
+  if (depth < 2) {
+    const wrapped = cmd.trim().match(/^(?:bash|sh|zsh)\s+-(?:l\s*)?c\s+([\s\S]+)$/);
+    if (wrapped) {
+      let inner = wrapped[1].trim();
+      if ((inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))) inner = inner.slice(1, -1);
+      const hit = catastrophicReason(inner, depth + 1);
+      if (hit) return hit;
+    }
+    const segHead = cmd.trim();
+    if (/^find\s+(\/|~|\$HOME\/|\/Users\/\S+)\s/.test(segHead) && /\s-delete(\s|$)/.test(segHead)) return segHead.slice(0, 160);
+    if (/^rm\s/.test(segHead)) {
+      const toks = segHead.split(/\s+/);
+      const flags = [];
+      let ti = 1;
+      while (ti < toks.length && toks[ti].startsWith("-")) flags.push(toks[ti++]);
+      const flagStr = flags.join(" ");
+      const targets = toks.slice(ti).join(" ");
+      if (/r|--recursive/.test(flagStr) && /(^|\s)-{1,2}[a-zA-Z]*f|--force/.test(flagStr) && /(^|\s)(\/|~|\$HOME\/|~$|\/Users\/)/.test(" " + targets)) return segHead.slice(0, 160);
+    }
+  }
   const pipeRe = /(?:^|[;\n&|])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(curl|wget)\b[^;\n]*\|\s*(sh|bash|zsh)\b/;
   if (pipeRe.test(cmd)) return cmd.trim().slice(0, 160);
   const segments = cmd.split(/;|\n|&&|\|\||\|/);
@@ -150,7 +170,7 @@ function isCompactionMessage(m) {
   if (m.type === "compaction" || m.metadata?.compaction || m.metadata?.experimental?.compaction) return true;
   for (const part of m.content || []) {
     if (!part) continue;
-    if (["compaction", "summary"].includes(part.type) && part.type !== "summary") return true;
+    if (part.type === "summary" && m.role !== "assistant") return true;
     if (part.type === "compaction" || part.metadata?.compaction) return true;
   }
   const t = contentText(m.content).trimStart();
@@ -496,8 +516,10 @@ function scanMeterMessages(agg, messages) {
 }
 function meterFingerprint(messages) {
   if (!messages?.length) return "empty";
-  try { return crypto.createHash("sha256").update(JSON.stringify(messages[0])).digest("hex").slice(0, 12) + ":" + messages.length; }
-  catch { return "len:" + messages.length; }
+  try {
+    const h = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 12);
+    return h(messages[0]) + ":" + h(messages[messages.length - 1]) + ":" + messages.length;
+  } catch { return "len:" + messages.length; }
 }
 
 async function buildMeterFooter(ctx, sessionID, modelCache, meterCache) {
@@ -509,7 +531,7 @@ async function buildMeterFooter(ctx, sessionID, modelCache, meterCache) {
   let agg = null;
   if (meterCache) {
     const hit = meterCache.get(sessionID);
-    if (hit && hit.count <= messages.length && hit.fpPrefix === meterFingerprint(messages.slice(0, 1))) {
+    if (hit && hit.count <= messages.length && hit.fpPrefix === meterFingerprint(messages.slice(0, hit.count))) {
       agg = hit.agg;
       scanMeterMessages(agg, messages.slice(hit.count));
       hit.count = messages.length;
@@ -518,7 +540,7 @@ async function buildMeterFooter(ctx, sessionID, modelCache, meterCache) {
   if (!agg) {
     agg = emptyAgg();
     scanMeterMessages(agg, messages);
-    if (meterCache) meterCache.set(sessionID, { count: messages.length, fpPrefix: meterFingerprint(messages.slice(0, 1)), agg });
+    if (meterCache) meterCache.set(sessionID, { count: messages.length, fpPrefix: meterFingerprint(messages), agg });
   }
   const context = agg.last ? agg.last.input + agg.last.cacheRead + agg.last.cacheWrite : 0;
   let cost = agg.recordedCost;
@@ -819,7 +841,7 @@ async function enforce(ctx, event, settings) {
         writeKeep = true;
       }
     }
-    if (writeKeep) writeText(paths.keep, renderKeep(keepSet, allIds, [...droppedPartSet]));
+    if (writeKeep) writeText(paths.keep, renderKeep(keepSet, allIds, [...droppedPartSet].filter((k) => allIds.includes(String(k).split("/")[0]))));
     writeText(paths.turns, renderTurns(blocks, keepSet, protectedIds));
     writeText(
       paths.state,
@@ -834,8 +856,9 @@ async function enforce(ctx, event, settings) {
       let idx = 0;
       return b.messages.map((m) => {
         const content = (m.content || []).filter(() => !droppedPartSet.has(partKey(b, idx++)));
+        if (content.length === 0) return null;
         return content.length === (m.content || []).length ? m : { ...m, content };
-      });
+      }).filter(Boolean);
     });
   }
 
@@ -940,6 +963,7 @@ async function maybeAutoResumeGoal(ctx, event) {
   const fp = blockFingerprint(blocks[blocks.length - 1] || { messages: [] });
   const key = `${event.sessionID}:${fp}`;
   if (goalResumeAttempts.has(key)) return;
+  if (goalResumeAttempts.size >= 500) goalResumeAttempts.delete(goalResumeAttempts.values().next().value);
   goalResumeAttempts.add(key);
   let statusText = "";
   try { await ctx.session.command({ sessionID: event.sessionID, name: "goal", text: "" }); return; }
@@ -947,8 +971,11 @@ async function maybeAutoResumeGoal(ctx, event) {
   const m = statusText.match(/^Goal (active|paused|achieved):[\s\S]*?(?:\n([\s\S]*))?$/);
   if (!m || m[1] !== "paused") return;
   const reason = (m[2] || "").trim();
-  if (/^Paused by the user/.test(reason)) {
-    appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), sessionID: event.sessionID, goalAutoResume: "skipped-user-pause", reason });
+  // Whitelist transient SYSTEM reasons only. Max-rounds/stall pauses mean the
+  // goal is genuinely stuck — auto-resuming them every turn would loop. A
+  // deliberate user pause is likewise never overridden.
+  if (!/restart|overflow|no usable verdict|stopped after an error|too large/i.test(reason)) {
+    appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), sessionID: event.sessionID, goalAutoResume: "skipped-nontransient-pause", reason });
     return;
   }
   try {
@@ -960,11 +987,14 @@ async function maybeAutoResumeGoal(ctx, event) {
 }
 async function runGoalCommand(ctx, input, context) {
   if (getMode() === "off") return "freehand plugin disabled (mode.json off); goal tool unavailable. Use /goal in the TUI.";
+  if (getMode() === "probe") return "goal tool disabled in probe mode (log-only, no mutation). Use /goal in the TUI.";
   const sessionID = context?.sessionID || context?.sessionId || input?.sessionID;
   if (!sessionID) return "goal tool: no sessionID available from tool context; ask the user to run /goal resume (or pause/clear) in the TUI.";
   const action = String(input?.action || "").toLowerCase();
   if (action === "set" && !String(input?.objective || "").trim())
     return "goal set: objective is required. Usage: goal action=set objective=<objective>.";
+  if (action === "set" && ["pause", "resume", "clear"].includes(String(input.objective).trim().toLowerCase()))
+    return "goal set: objective must not be exactly a reserved action word (pause|resume|clear) — the /goal command would parse it as that action.";
   const text = action === "set" ? String(input.objective).trim() : action === "status" ? "" : action;
   if (!["status", "resume", "pause", "clear", "set"].includes(action)) return `goal tool: unknown action ${JSON.stringify(action)}; use status|resume|pause|clear|set.`;
   try {
@@ -1101,7 +1131,6 @@ export default {
         const cfg = getCfg();
         if (!isManagedAgent(event.agent, cfg)) return;
         await maybeReloadAgent(event.agent);
-        await maybeAutoResumeGoal(ctx, event);
         let session = null;
         try {
           session = await ctx.session.get({ sessionID: event.sessionID });
@@ -1110,6 +1139,8 @@ export default {
           logProbe(event, session);
           return;
         }
+        // After probe: probe is log-only and must never mutate goal state.
+        await maybeAutoResumeGoal(ctx, event);
         await enforce(ctx, event, resolveSettings(event.agent, cfg));
       } catch (err) {
         appendLog(ENFORCE_LOG, {

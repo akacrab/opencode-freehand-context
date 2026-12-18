@@ -210,14 +210,17 @@ meter footers on both agents' tool results, per-session notes/keep/turns files f
 both sessions, and the correct delegated answer. Config removed afterwards; defaults
 restored (freehand-only management).
 
-## 9. Subagent delegation from freehand (`shellsub` mode)
+## 8.1. Subagent delegation from freehand (`shellsub` mode) — HISTORICAL
 
-Freehand's default tools mode is now `shellsub`: `shell` + `subagent` (any subagent; registration permissions and the hook whitelist).
-Verified live: a freehand parent launched `researcher`, received its
-`<background-result>` turn (protected from pruning), and relayed the correct
-file:line answer. Pure `"shell"` mode remains available via the tools option.
-Benchmarks in §2–7 used pure shell-only; expect a small prefix increase from the
-subagent tool schema when delegation is enabled.
+At the time of the original generalization work, freehand's default tools mode
+became `shellsub`: `shell` + `subagent` (any subagent). Superseded by the fix
+round (§9): the default is now pure `"shell"`, and `shellsub` is opt-in with a
+target allowlist (default `researcher`, `explore`) enforced in registration
+permissions. Verified live at the time: a freehand parent launched
+`researcher`, received its `<background-result>` turn (protected from pruning),
+and relayed the correct file:line answer. Benchmarks in §2–7 used pure
+shell-only; expect a small prefix increase from the subagent tool schema when
+delegation is enabled.
 
 ## 9. Verification round (2026-12-18 fix round)
 
@@ -226,7 +229,8 @@ and pushed before any fixes. Machine-readable numbers from this section:
 `bench/verification-results-2026-12-18.json`. Scripts: `bench/ping_matrix.py`,
 `bench/ablation_ping.py`, `bench/harder.py`; tests: `tests/freehand-context.test.mjs`.
 
-**Unit/integration tests (mock V2 ctx): 14/14 pass**
+**Unit/integration tests (mock V2 ctx): 14/14 pass** (at that stage; 17 after
+§10 goal support, 20 after the researcher re-audit fixes below)
 `HOME=$(mktemp -d) node --test tests/freehand-context.test.mjs`. Cover: shell-only
 registration with guard deny patterns after the allow and no `external_directory`;
 loud registration failure; live-config `agent.reload()` + subagent allowlist replay;
@@ -330,3 +334,22 @@ ordinary chat "resume goal" message (enforce.log `goalAutoResume: resumed`)
 and completed by the judge. Earlier §10 text (written before the binary/DB
 inspection) claimed no goal API existed — superseded by the above: there is no
 *plugin* goal API, but `ctx.session.command` dispatches the built-in command.
+
+**Researcher re-audit (2026-12-18, same session, static review — its shell was
+auto-rejected non-interactively, so it did not re-run tests itself):** all named
+fix areas verified present and test-covered; local config cleanup confirmed;
+one real regression found and fixed — auto-resume mutated goal state in
+`probe` mode (documented log-only). Fixes applied with tests (now 20/20):
+probe suppresses goal mutations (auto-resume runs after the probe return; goal
+tool refuses in probe); auto-resume whitelists only transient system pause
+reasons (restart/overflow/no-verdict/error/too-large — never user pauses or
+max-rounds/stall stops, avoiding resume loops); attempt set bounded (500);
+guard hardened (`bash -c` unwrap, split/long `rm` flags, `find <root> -delete`);
+sub-turn drop removes now-empty messages instead of leaving `content: []`;
+stale `drop` lines pruned on keep.txt rewrite; meter fingerprint also hashes
+the last-scanned message; reserved-word objectives rejected by the goal tool.
+Accepted residuals (documented, not blockers): the guard is still a partial
+guard — sufficiently indirect invocations (e.g. `python3 -c` shelling out)
+bypass pattern matching, by design (no sandbox); identical-duplicate prompts
+with byte-identical first messages can swap occurrence IDs after compaction;
+provider cache-read accounting remains unverified.

@@ -1,7 +1,7 @@
 # AGENTS.md — opencode-freehand-context: learnings & test guide
 
 Read this first when continuing work on the FreeHand adaptation.
-Benchmark numbers live in `plugins/freehand-context/BENCHMARKS.md` (sections 1–7);
+Benchmark numbers live in `plugins/freehand-context/BENCHMARKS.md` (sections 1–10);
 raw artifacts from the original runs are in
 `~/.local/share/opencode/freehand/bench-max-1/` on the dev machine
 (`bench.py`, sweep scripts, `results.jsonl` per sweep, `runs/<task>-<arm>/`).

@@ -1,30 +1,90 @@
 {
   "date": "2026-12-18",
   "safety_snapshot_commit": "d67fb3e",
-  "tests": {"file": "tests/freehand-context.test.mjs", "pass": 15, "fail": 0, "note": "15th test = goal/resume injection (2026-12-18 follow-up)"},
+  "tests": {
+    "file": "tests/freehand-context.test.mjs",
+    "pass": 20,
+    "fail": 0,
+    "note": "14 at fix round, 17 after goal support, 20 after researcher re-audit fixes"
+  },
   "ping_matrix_clean_profile_muse": [
-    {"tools": "shell", "effort": "low", "first_full_input": 1372},
-    {"tools": "all", "effort": "low", "first_full_input": 1905},
-    {"tools": "shell", "effort": "max", "first_full_input": 1377},
-    {"tools": "all", "effort": "max", "first_full_input": 1908}
+    {
+      "tools": "shell",
+      "effort": "low",
+      "first_full_input": 1372
+    },
+    {
+      "tools": "all",
+      "effort": "low",
+      "first_full_input": 1905
+    },
+    {
+      "tools": "shell",
+      "effort": "max",
+      "first_full_input": 1377
+    },
+    {
+      "tools": "all",
+      "effort": "max",
+      "first_full_input": 1908
+    }
   ],
   "ping_empty_profile_muse_low": [
-    {"tools": "shell", "first_full_input": 1563},
-    {"tools": "all", "first_full_input": 6621}
+    {
+      "tools": "shell",
+      "first_full_input": 1563
+    },
+    {
+      "tools": "all",
+      "first_full_input": 6621
+    }
   ],
   "ablation_ping_empty_profile_muse_low": [
-    {"arm": "plugin-off", "first_full_input": 1314},
-    {"arm": "plugin-enforce", "first_full_input": 1408}
+    {
+      "arm": "plugin-off",
+      "first_full_input": 1314
+    },
+    {
+      "arm": "plugin-enforce",
+      "first_full_input": 1408
+    }
   ],
   "harder_pilot_deepseek_default_2_trials": [
-    {"arm": "freehand", "trial": 1, "pass": true, "calls": 3, "total_full_input": 5934},
-    {"arm": "freehand", "trial": 2, "pass": true, "calls": 3, "total_full_input": 5854},
-    {"arm": "yolo", "trial": 1, "pass": true, "calls": 6, "total_full_input": 42567},
-    {"arm": "yolo", "trial": 2, "pass": true, "calls": 6, "total_full_input": 42871}
+    {
+      "arm": "freehand",
+      "trial": 1,
+      "pass": true,
+      "calls": 3,
+      "total_full_input": 5934
+    },
+    {
+      "arm": "freehand",
+      "trial": 2,
+      "pass": true,
+      "calls": 3,
+      "total_full_input": 5854
+    },
+    {
+      "arm": "yolo",
+      "trial": 1,
+      "pass": true,
+      "calls": 6,
+      "total_full_input": 42567
+    },
+    {
+      "arm": "yolo",
+      "trial": 2,
+      "pass": true,
+      "calls": 6,
+      "total_full_input": 42871
+    }
   ],
   "live_checks": {
     "guard_blocked_escalation_command": true,
-    "config_defined_fields_win_over_plugin_transform": {"system": true, "permissions": true},
+    "config_defined_fields_win_over_plugin_transform": {
+      "system": true,
+      "permissions": true
+    },
     "clean_profile_permission_rejected_after_config_cleanup": true,
     "mode_json_restored_to_enforce_default": true
   }
