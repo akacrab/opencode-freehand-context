@@ -19,7 +19,7 @@ const SESSIONS = path.join(tmpHome, ".local/share/opencode/freehand/sessions");
 
 function makeCtx({ options = {}, transformThrows = false } = {}) {
   const hooks = { session: {}, tool: {}, shell: {} };
-  const state = { reloads: 0, disposed: 0, agents: {}, sessionMessages: [], transformCb: null };
+  const state = { reloads: 0, disposed: 0, agents: {}, sessionMessages: [], transformCb: null, toolCbs: [], goalCommands: [] };
   const disp = () => ({ dispose: async () => { state.disposed++; } });
   const ctx = {
     options,
@@ -36,8 +36,16 @@ function makeCtx({ options = {}, transformThrows = false } = {}) {
       hook: async (name, cb) => { hooks.session[name] = cb; return disp(); },
       get: async () => ({ model: { providerID: "test", id: "m1" } }),
       context: async () => state.sessionMessages,
+      command: async (input) => {
+        state.goalCommands.push(input);
+        if (input.text === "") throw new Error(state.goalStatusText || "Goal paused: test objective\nThe server restarted while the goal was active");
+        if (input.text === "resume" && !state.hasPausedGoal) throw new Error("No paused goal to resume.");
+      },
     },
-    tool: { hook: async (name, cb) => { hooks.tool[name] = cb; return disp(); } },
+    tool: {
+      hook: async (name, cb) => { hooks.tool[name] = cb; return disp(); },
+      transform: async (cb) => { state.toolCbs.push(cb); return disp(); },
+    },
     shell: { hook: async (name, cb) => { hooks.shell[name] = cb; return disp(); } },
     model: {
       list: async () => ({ data: [{ providerID: "test", id: "m1", cost: [{ input: 1, output: 2, cache: { read: 0.1 } }] }] }),
@@ -279,4 +287,58 @@ test("goal: goal/resume turns inject <goal_management>, ordinary turns do not", 
   const plainEv = baseEvent("sess-goal", [msg("user", "just run ls please")]);
   await runContext(h, plainEv);
   assert.ok(!plainEv.system.some((p) => String(p.text).includes("<goal_management>")), "not injected on ordinary turns");
+});
+
+test("goal tool: wraps /goal command via ctx.session.command (status/resume/set validation)", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  assert.ok(h.state.toolCbs.length >= 1, "tool transform registered");
+  const added = [];
+  for (const cb of h.state.toolCbs) cb({ add: (def) => added.push(def) });
+  const goalTool = added.find((d) => d.name === "goal");
+  assert.ok(goalTool, "goal tool definition registered");
+  assert.equal(goalTool.options.codemode, false, "direct tool, not codemode-only");
+  // resume -> session.command({name:"goal", text:"resume"}) with context sessionID
+  h.state.hasPausedGoal = true;
+  let r = await goalTool.execute({ action: "resume" }, { sessionID: "ses-goal-1" });
+  assert.deepEqual(h.state.goalCommands.at(-1), { sessionID: "ses-goal-1", name: "goal", text: "resume" });
+  assert.match(r.content, /goal resume: done/);
+  // status -> empty text; command-shell error text (status+reason) surfaced as result
+  r = await goalTool.execute({ action: "status" }, { sessionID: "ses-goal-1" });
+  assert.match(r.content, /Goal paused: test objective/);
+  assert.match(r.content, /server restarted/);
+  // set without objective -> validation, no command issued
+  const before = h.state.goalCommands.length;
+  r = await goalTool.execute({ action: "set" }, { sessionID: "ses-goal-1" });
+  assert.equal(h.state.goalCommands.length, before);
+  assert.match(r.content, /objective is required/);
+  // set with objective -> text=objective
+  r = await goalTool.execute({ action: "set", objective: "ship it" }, { sessionID: "ses-goal-1" });
+  assert.deepEqual(h.state.goalCommands.at(-1), { sessionID: "ses-goal-1", name: "goal", text: "ship it" });
+  // no sessionID anywhere -> guidance, no crash
+  r = await goalTool.execute({ action: "resume" }, {});
+  assert.match(r.content, /no sessionID/);
+});
+
+test("auto-resume: system-paused goal resumes on goal turn; user-paused does not; once per turn", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  const goalMsg = [msg("user", "resume goal and finish it")];
+  // restart-paused -> resume issued exactly once across repeated context calls (per-step)
+  h.state.goalStatusText = "Goal paused: obj\nThe server restarted while the goal was active";
+  h.state.hasPausedGoal = true;
+  const before1 = h.state.goalCommands.length;
+  await runContext(h, baseEvent("sess-autoresume", goalMsg));
+  await runContext(h, baseEvent("sess-autoresume", goalMsg));
+  const resumes1 = h.state.goalCommands.slice(before1).filter((c) => c.text === "resume");
+  assert.equal(resumes1.length, 1, "resumed once per turn fingerprint");
+  // user-paused -> never auto-resumed (fresh session id to bypass once-per-turn set)
+  h.state.goalStatusText = "Goal paused: obj\nPaused by the user";
+  const before2 = h.state.goalCommands.length;
+  await runContext(h, baseEvent("sess-autoresume-userpause", goalMsg));
+  assert.equal(h.state.goalCommands.slice(before2).filter((c) => c.text === "resume").length, 0, "deliberate user pause respected");
+  // ordinary turn -> no goal command at all
+  const before3 = h.state.goalCommands.length;
+  await runContext(h, baseEvent("sess-autoresume-plain", [msg("user", "hello there")]));
+  assert.equal(h.state.goalCommands.length, before3);
 });

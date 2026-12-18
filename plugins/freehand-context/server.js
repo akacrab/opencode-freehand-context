@@ -690,7 +690,7 @@ function cloneSystemWithPlaceholders(originalSystem, paths) {
   });
 }
 
-const GOAL_MARKER_RE = /a goal is now active|\bresume goal\b|active goal|goal is now|objective below|<active_goal>|\bgoal objective\b/i;
+const GOAL_MARKER_RE = /a goal is now active|\bresume goal\b|goal paused|paused goal|active goal|goal is now|objective below|<active_goal>|\bgoal objective\b/i;
 function currentTurnText(blocks) {
   const last = blocks[blocks.length - 1];
   if (!last) return "";
@@ -704,6 +704,7 @@ function goalManagementText() {
     `- If verification fails or is incomplete, keep working with tool calls instead of ending the turn.\n` +
     `- When verification passes, end with a reply that explicitly says the goal is complete and cites the evidence.\n` +
     `- After a pause/resume, re-check actual state (files, git, remote) — do not trust notes or memory alone.\n` +
+    `- Chat text like "resume goal" does NOT resume a paused goal, and goals pause on server restart: use the goal tool (action=status/resume/pause/clear/set) to drive it, then end the turn so the reviewer can judge.\n` +
     `</goal_management>`
   );
 }
@@ -868,7 +869,7 @@ async function enforce(ctx, event, settings) {
   // --- mutations ---
   const tools = event.tools;
   if (settings.tools !== "all" && tools && typeof tools === "object") {
-    const allowed = settings.tools === "shellsub" ? ["shell", "subagent"] : ["shell"];
+    const allowed = settings.tools === "shellsub" ? ["shell", "subagent", "goal"] : ["shell", "goal"];
     for (const key of Object.keys(tools)) {
       if (!allowed.includes(key)) delete tools[key];
     }
@@ -922,6 +923,59 @@ async function enforce(ctx, event, settings) {
 }
 
 
+const goalResumeAttempts = new Set();
+// Auto-resume (#goal-support): goals pause automatically on server restart
+// (boot mismatch) and the judge only runs while status==="active", so a
+// system-paused goal can never complete by itself — chat text does not
+// dispatch /goal. When a goal turn arrives, ask the goal command for status
+// (empty text throws "<status>: <objective>\n<reason>"); if paused for a
+// SYSTEM reason (restart/overflow/no-verdict/stalls/max rounds — anything
+// except a deliberate user pause), resume via the same command. Once per
+// current-turn fingerprint, so per-step context calls do not loop.
+async function maybeAutoResumeGoal(ctx, event) {
+  if (!ctx.session || typeof ctx.session.command !== "function" || !event.sessionID) return;
+  const blocks = blocksFrom(Array.isArray(event.messages) ? event.messages : []);
+  const text = currentTurnText(blocks);
+  if (!GOAL_MARKER_RE.test(text)) return;
+  const fp = blockFingerprint(blocks[blocks.length - 1] || { messages: [] });
+  const key = `${event.sessionID}:${fp}`;
+  if (goalResumeAttempts.has(key)) return;
+  goalResumeAttempts.add(key);
+  let statusText = "";
+  try { await ctx.session.command({ sessionID: event.sessionID, name: "goal", text: "" }); return; }
+  catch (err) { statusText = String(err && err.message ? err.message : err); }
+  const m = statusText.match(/^Goal (active|paused|achieved):[\s\S]*?(?:\n([\s\S]*))?$/);
+  if (!m || m[1] !== "paused") return;
+  const reason = (m[2] || "").trim();
+  if (/^Paused by the user/.test(reason)) {
+    appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), sessionID: event.sessionID, goalAutoResume: "skipped-user-pause", reason });
+    return;
+  }
+  try {
+    await ctx.session.command({ sessionID: event.sessionID, name: "goal", text: "resume" });
+    appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), sessionID: event.sessionID, goalAutoResume: "resumed", reason });
+  } catch (err) {
+    appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), sessionID: event.sessionID, goalAutoResume: "failed", reason, error: String(err && err.message ? err.message : err) });
+  }
+}
+async function runGoalCommand(ctx, input, context) {
+  if (getMode() === "off") return "freehand plugin disabled (mode.json off); goal tool unavailable. Use /goal in the TUI.";
+  const sessionID = context?.sessionID || context?.sessionId || input?.sessionID;
+  if (!sessionID) return "goal tool: no sessionID available from tool context; ask the user to run /goal resume (or pause/clear) in the TUI.";
+  const action = String(input?.action || "").toLowerCase();
+  if (action === "set" && !String(input?.objective || "").trim())
+    return "goal set: objective is required. Usage: goal action=set objective=<objective>.";
+  const text = action === "set" ? String(input.objective).trim() : action === "status" ? "" : action;
+  if (!["status", "resume", "pause", "clear", "set"].includes(action)) return `goal tool: unknown action ${JSON.stringify(action)}; use status|resume|pause|clear|set.`;
+  try {
+    await ctx.session.command({ sessionID, name: "goal", text });
+    return action === "status" ? "goal status: command accepted." : `goal ${action}: done.`;
+  } catch (err) {
+    // The /goal command reports status/usage by throwing (e.g. empty text ->
+    // "Goal paused: <objective>\n<reason>"); surface that text as the result.
+    return `goal ${action}: ${String(err && err.message ? err.message : err)}`;
+  }
+}
 function registrationKey(settings) {
   return JSON.stringify({ tools: settings.tools, subagents: settings.subagents, guard: settings.guard });
 }
@@ -938,6 +992,7 @@ function buildFreehandPermissions(settings) {
   if (settings.guard) {
     for (const resource of CATASTROPHIC_PATTERNS) perms.push({ action: "shell", resource, effect: "deny" });
   }
+  perms.push({ action: "goal", resource: "*", effect: "allow" });
   // No external_directory rule (#26): OpenCode's default already allows it.
   // Subagent resource is the target agent ID (#25): allowlist, not "*".
   if (settings.tools === "shellsub") {
@@ -993,6 +1048,35 @@ export default {
       throw new Error(`freehand-context: agent registration failed: ${String(err && err.message ? err.message : err)}`, { cause: err });
     }
 
+    // Goal tool (#goal-support): direct (non-codemode) tool wrapping the
+    // built-in /goal command via ctx.session.command. There is no other
+    // programmatic path: chat text does not dispatch commands, the goal RPC
+    // is get-only, goal storage is namespaced to the goal plugin, and the
+    // HTTP API requires auth the shell does not have.
+    try {
+      if (ctx.tool && typeof ctx.tool.transform === "function") {
+        registrations.push(await ctx.tool.transform((editor) => {
+          editor.add({
+            name: "goal",
+            description: "Inspect or drive this session's framework goal (the /goal command): status, resume a paused goal, pause, clear, or set a new objective. Chat text does not resume goals; this tool does.",
+            options: { codemode: false },
+            input: {
+              type: "object",
+              properties: {
+                action: { type: "string", enum: ["status", "resume", "pause", "clear", "set"] },
+                objective: { type: "string" },
+              },
+              required: ["action"],
+              additionalProperties: false,
+            },
+            execute: async (input, context) => ({ content: await runGoalCommand(ctx, input, context) }),
+          });
+        }));
+      }
+    } catch (err) {
+      appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), warning: `goal tool registration failed: ${String(err && err.message ? err.message : err)}` });
+    }
+
     const maybeReloadAgent = async (agent) => {
       // Live config (#16/#18): the context hook re-reads config every call,
       // but the registered agent's permissions only change when transforms
@@ -1017,6 +1101,7 @@ export default {
         const cfg = getCfg();
         if (!isManagedAgent(event.agent, cfg)) return;
         await maybeReloadAgent(event.agent);
+        await maybeAutoResumeGoal(ctx, event);
         let session = null;
         try {
           session = await ctx.session.get({ sessionID: event.sessionID });

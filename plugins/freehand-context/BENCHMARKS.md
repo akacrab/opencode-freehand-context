@@ -294,20 +294,39 @@ test only); full 3-trial harder sweeps and per-feature ablations (harnesses in
 
 ## 10. Goal completion support (2026-12-18, follow-up)
 
-Problem observed live: a framework goal completed and verified, then the agent's
-final prose reply ended the turn and the goal sat **paused** (it only resumed when
-the user typed "resume goal"). Root cause: freehand's prompt says "reply without
-calling a tool ends the task", which conflicts with the goal loop's
-verify-before-you-stop rule; and the v2.6.3 plugin API exposes no goal
-completion/resume method to call instead (checked plugin + CLI docs and
-`opencode session --help` — no goal surface).
+Problem observed live: a framework goal, verified complete by the agent, still
+showed **"goal paused"** in the TUI. Root cause, from the session's stored goal
+state (`kv` in `opencode.db`): `status: paused, rounds: 0, reason: "The server
+restarted while the goal was active"`. The built-in goal plugin
+(`opencode.goal`, found in the v2.6.3 binary) pauses active goals on server
+restart (boot-id mismatch), and its judge only runs on idle while
+`status === "active"` — so a restart-paused goal can never complete by itself.
+Agent prose does not complete it (the judge wants conversation evidence), and
+typing "resume goal" in chat does **not** resume it (only the `/goal` command,
+via `session.command`, does; `opencode run "/goal resume"` also does not
+dispatch, and the HTTP API requires auth (401)).
 
-Fix (prompt + hook, the parts the plugin controls): `prompt.md` gains a Goals
-paragraph (verify with evidence, keep working instead of ending the turn, state
-completion explicitly with evidence, re-check state after a resume instead of
-trusting notes); the context hook detects goal activation/resume markers in the
-current turn and injects a `<goal_management>` part with the same protocol, logged
-as `goalDetected` in enforce.log. Covered by test 15 in
-`tests/freehand-context.test.mjs` (15/15). If OpenCode later exposes a goal API,
-wire a real completion call then; until then the evidence-citing final reply is
-the completion signal the reviewer sees.
+Fix — give the agent the command, plus safe auto-resume:
+- `prompt.md` Goals paragraph: verify with tool evidence, keep working instead
+  of ending the turn while unverified, state completion with evidence, re-check
+  state after a resume, and use the goal tool for pause/resume (chat does not).
+- Context hook injects `<goal_management>` on goal activation/resume turns.
+- **Goal tool** (direct, `codemode: false`): `status|resume|pause|clear|set`,
+  wrapping `ctx.session.command({name: "goal", ...})` (documented plugin-client
+  parity). Registered via `ctx.tool.transform`; allowed in the tool whitelist
+  and agent permissions for shell/shellsub modes.
+- **Auto-resume:** on a goal turn, the hook asks the goal command for status;
+  if paused for a *system* reason (restart/overflow/no-verdict/stalls/max
+  rounds — anything except a deliberate "Paused by the user"), it resumes via
+  the same command, once per turn fingerprint, logged as `goalAutoResume` in
+  enforce.log. Deliberate user pauses are never overridden.
+
+Verification: `tests/freehand-context.test.mjs` 17/17 (incl. goal-tool wrapping
+and auto-resume policy). Live on throwaway sessions against the background
+server, all through the agent's `goal` tool / chat: status surfaced; set ->
+judge `done` -> `complete` (evidence-based reason); set+pause -> DB `paused`;
+resume -> `complete`; and a restart-reason paused goal auto-resumed by an
+ordinary chat "resume goal" message (enforce.log `goalAutoResume: resumed`)
+and completed by the judge. Earlier §10 text (written before the binary/DB
+inspection) claimed no goal API existed — superseded by the above: there is no
+*plugin* goal API, but `ctx.session.command` dispatches the built-in command.

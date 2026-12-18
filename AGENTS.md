@@ -87,8 +87,12 @@ Plain-JS V2 server plugin (no build step), `Plugin` object id `freehand-context`
    (activation or resume marker), a `<goal_management>` part is injected telling
    the agent to verify with tool evidence before ending its turn and to state
    completion explicitly with evidence — freehand's "reply without a tool ends
-   the task" rule otherwise strands framework goals in paused state (there is no
-   goal API in the v2.6.3 plugin docs to call). Config file is re-read on
+   the task" rule otherwise strands framework goals in paused state. The plugin
+   also registers a direct **`goal` tool** (`status|resume|pause|clear|set`
+   wrapping `ctx.session.command` for the built-in `/goal` command — chat text
+   and `opencode run "/goal ..."` do not dispatch it, HTTP needs auth), and
+   auto-resumes *system*-paused goals (server restart etc., never a deliberate
+   user pause) once per goal turn, logged as `goalAutoResume`. Config file is re-read on
    every hook call (live); when a registration-relevant setting (tools/subagents/
    guard) changes, the context hook calls `ctx.agent.reload()` once so registered
    permissions replay too. Invalid `tools` values from options/file/env are ignored
