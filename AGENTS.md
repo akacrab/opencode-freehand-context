@@ -25,22 +25,41 @@ Plain-JS V2 server plugin (no build step), `Plugin` object id `freehand-context`
 
 1. **Agent registration** (`ctx.agent.transform` in `setup`): creates/updates agent
    `freehand` — description, `mode: "primary"`, `system` = contents of `prompt.md`
-   (adapted Microsoft FreeHand prompt, MIT), permissions deny-all-then-allow-`shell`
-   (+`external_directory`) by default, or allow-all when tools option is `"all"`.
+   (adapted Microsoft FreeHand prompt, MIT), permissions deny-all-then-allow-`shell` + `external_directory` + `subagent` (any subagent)
+   by default (`"shellsub"` mode), or allow-all
+   when tools option is `"all"`; pure `"shell"` mode keeps the old shell-only behavior.
    **Model is deliberately not set** — the agent inherits the session/picker model;
    pin a model in user config (`agents.freehand.model`) to override.
-2. **Context hook** (`ctx.session.hook("context")`, scoped to `agent === "freehand"`):
-   rebuilds outgoing `system` (prompt with per-session paths substituted + preserved
-   project `core/instructions` + `notes.md` block + warnings), whitelists `tools` to
-   `shell` only (unless tools option is `"all"`), and filters `messages` by turn blocks
-   kept in `keep.txt`. Changes affect only the outgoing call — stored history is intact.
+2. **Context hook** (`ctx.session.hook("context")`, scoped to managed agents — see
+   "Generalization" below): selectively strips catalog guidance from the system parts
+   when `stripPayload` is on (removes `core/skill-guidance` entries, plus
+   `core/codemode`/`core/mcp-guidance` when those tools are not offered; everything else
+   verbatim), substitutes per-session paths in the prompt, whitelists `tools` to
+   `shell` only when the agent's resolved tools mode is `"shell"`, and filters
+   `messages` by turn blocks kept in `keep.txt` when `prune` is on. Compaction-summary,
+   system, and subagent-result blocks are protected from pruning. Changes affect only
+   the outgoing call — stored history is intact.
 3. **Meter hook** (`ctx.tool.hook("execute.after")`): appends one
    `[freehand] turn N | context … | total in … (cached …) out … | $… | … elapsed`
    text part to every completed tool result, computed from `ctx.session.context()`.
    Cost: reported session cost if >0, else estimated from catalog list prices
    (Go subscriptions report $0). Cache-write priced at input price (no list price).
-4. **Tools option**: `options.tools` in the plugins config entry, or env
-   `FREEHAND_TOOLS=all`. Default `"shell"`. Mode toggle file
+4. **Generalization (per-agent features)**: hooks apply to agents listed in
+   `agents` (plugin `options.agents`, or `agents` in
+   `~/.local/share/opencode/freehand/config.json`, or env `FREEHAND_AGENTS=a,b`;
+   default `["freehand"]`, `"*"` = all). Each managed agent resolves
+   `{meter, prune, stripPayload, tools}` from built-in per-agent defaults →
+   global `features`/`tools` → `perAgent[agent]` → env `FREEHAND_TOOLS`.
+   Built-ins: freehand (all on, shell+subagent), researcher/explore (all on, all tools),
+   everything else (meter+prune on, stripPayload off, all tools). When `prune` is on
+   for an agent whose prompt doesn't mention the files, a short
+   `<context_management>` instructions part is injected. Config file is re-read on
+   every hook call (live), options are captured at setup. Agent registration (the
+   `freehand` agent itself) is unchanged and always runs.
+5. **Tools option**: `options.tools` in the plugins config entry, or env
+   `FREEHAND_TOOLS` (`"shell"` = shell only, `"shellsub"` = shell+subagent (any subagent), `"all"` = everything). Freehand defaults to
+   `"shellsub"` so it can delegate (e.g. to `researcher`) while staying minimal.
+   Mode toggle file
    `~/.local/share/opencode/freehand/mode.json`: `enforce` (default) / `probe`
    (log-only, no mutation) / `off`. Applies to hooks; agent registration always runs.
 

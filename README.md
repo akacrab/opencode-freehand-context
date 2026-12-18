@@ -2,7 +2,7 @@
 
 FreeHand-style agent for [OpenCode](https://opencode.ai) V2: a plugin-registered
 `freehand` agent with a ~200-word descriptive prompt (adapted from Microsoft's
-[FreeHand](https://github.com/microsoft/FreeHand), MIT), a single `shell` tool,
+[FreeHand](https://github.com/microsoft/FreeHand), MIT), a single `shell` tool (plus restricted subagent delegation),
 model-managed context (notes + turn pruning), and a per-tool-result cost/context meter.
 
 ## Install
@@ -20,9 +20,16 @@ Then pick the **freehand** agent in OpenCode (or set `"default_agent": "freehand
 and choose any model in the picker — the agent does not pin a model. Optionally pin
 one in your config, e.g. `"agents": {"freehand": {"model": "opencode-go/deepseek-v4.1-flash#high"}}`.
 
-To enable all tools instead of shell-only, pass the plugin option
+By default the agent gets `shell` plus the `subagent` tool (any subagent). To enable all tools, pass the plugin option
 `{"package": "./plugins/freehand-context", "options": {"tools": "all"}}`
-(or set env `FREEHAND_TOOLS=all`). Default is `"shell"`.
+(or set env `FREEHAND_TOOLS=all`); for pure shell-only set `"shell"`.
+
+The meter, notes/pruning, and payload-stripping features can be enabled per agent:
+set `agents` (default `["freehand"]`) plus `features`/`perAgent` in the plugin
+options or in `~/.local/share/opencode/freehand/config.json`, e.g.
+`{"agents": ["freehand", "researcher", "yolo"]}` — yolo/build then get meter+prune
+without payload stripping, researcher gets all features with all tools. See
+`AGENTS.md` ("Generalization") for resolution order and defaults.
 
 Requires OpenCode with the V2 plugin API (tested on 2.6.3). Per-session working files
 are created under `~/.local/share/opencode/freehand/sessions/<sessionID>/`

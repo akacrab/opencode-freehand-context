@@ -179,3 +179,31 @@ For Muse the dollar estimate slightly favors all-tools (~$0.0036 vs ~$0.0045) on
 because reasoning spend drops when the model acts through dedicated tools — input is
 nearly free for this model — while calls still rise 19 → 26. One effort level (`high`)
 is enough to see the structural effect; it is not effort-dependent.
+
+## 8. Generalization (per-agent features) + selective strip
+
+Post-benchmark change, verified live (global install, then removed):
+per-agent feature resolution (`meter`/`prune`/`stripPayload`/`tools` via plugin
+options, `~/.local/share/opencode/freehand/config.json`, or `FREEHAND_AGENTS` env;
+default managed set is still just `["freehand"]`), prune guards (compaction/system/
+subagent-result blocks protected), injected `<context_management>` instructions for
+agents whose prompts don't mention the notes files, and **selective** payload
+stripping replacing the earlier full rebuild (removes skill-guidance, and
+codemode/mcp-guidance only when those tools are not offered; date/environment/model
+parts now kept — freehand prefix rises slightly vs §1–2 numbers).
+
+Verification: with `{"agents": ["freehand", "researcher", "yolo"]}` in the config file,
+a yolo parent delegating to researcher produced enforce entries
+`yolo: stripPayload=false, tools=all` and `researcher: stripPayload=true, tools=all`,
+meter footers on both agents' tool results, per-session notes/keep/turns files for
+both sessions, and the correct delegated answer. Config removed afterwards; defaults
+restored (freehand-only management).
+
+## 9. Subagent delegation from freehand (`shellsub` mode)
+
+Freehand's default tools mode is now `shellsub`: `shell` + `subagent` (any subagent; registration permissions and the hook whitelist).
+Verified live: a freehand parent launched `researcher`, received its
+`<background-result>` turn (protected from pruning), and relayed the correct
+file:line answer. Pure `"shell"` mode remains available via the tools option.
+Benchmarks in §2–7 used pure shell-only; expect a small prefix increase from the
+subagent tool schema when delegation is enabled.

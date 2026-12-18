@@ -23,6 +23,72 @@ function loadPromptTemplate() {
   return FALLBACK_PROMPT;
 }
 
+const DATA_CONFIG = path.join(DATA_ROOT, "config.json");
+
+const BUILTIN_AGENT_DEFAULTS = {
+  freehand: { meter: true, prune: true, stripPayload: true, tools: "shellsub" },
+  researcher: { meter: true, prune: true, stripPayload: true, tools: "all" },
+  explore: { meter: true, prune: true, stripPayload: true, tools: "all" },
+};
+const DEFAULT_SETTINGS = { meter: true, prune: true, stripPayload: false, tools: "all" };
+
+function loadFileConfig() {
+  try {
+    return JSON.parse(readText(DATA_CONFIG, "{}"));
+  } catch {
+    return {};
+  }
+}
+
+function resolvePluginConfig(options) {
+  const fileCfg = loadFileConfig();
+  const opts = options && typeof options === "object" ? options : {};
+  let agents = opts.agents || fileCfg.agents;
+  if (!agents && process.env.FREEHAND_AGENTS) {
+    agents = process.env.FREEHAND_AGENTS.split(",").map((x) => x.trim()).filter(Boolean);
+  }
+  if (!Array.isArray(agents) || agents.length === 0) agents = ["freehand"];
+  const features = { ...(fileCfg.features || {}), ...(opts.features || {}) };
+  const perAgent = {};
+  for (const src of [fileCfg.perAgent || {}, opts.perAgent || {}]) {
+    for (const [k, v] of Object.entries(src)) perAgent[k] = { ...(perAgent[k] || {}), ...(v || {}) };
+  }
+  const tools = opts.tools || fileCfg.tools || process.env.FREEHAND_TOOLS;
+  return { agents, features, perAgent, tools: ["all", "shell", "shellsub"].includes(tools) ? tools : undefined };
+}
+
+function resolveSettings(agent, cfg) {
+  const s = {
+    ...(BUILTIN_AGENT_DEFAULTS[agent] || DEFAULT_SETTINGS),
+    ...cfg.features,
+    ...(cfg.perAgent[agent] || {}),
+  };
+  if (cfg.tools) s.tools = cfg.tools;
+  if (cfg.perAgent[agent] && cfg.perAgent[agent].tools) s.tools = cfg.perAgent[agent].tools;
+  if (process.env.FREEHAND_TOOLS)
+    s.tools = ["all", "shellsub"].includes(process.env.FREEHAND_TOOLS) ? process.env.FREEHAND_TOOLS : "shell";
+  s.meter = s.meter !== false;
+  s.prune = s.prune !== false;
+  s.stripPayload = s.stripPayload === true;
+  if (s.tools !== "all" && s.tools !== "shellsub") s.tools = "shell";
+  return s;
+}
+
+function isManagedAgent(agent, cfg) {
+  return cfg.agents.includes(agent) || cfg.agents.includes("*");
+}
+
+function blockProtected(block) {
+  for (const m of block.messages || []) {
+    if (m.role === "system") return true;
+    if (/^<(subagent|background-result)\b/.test(contentText(m.content).trimStart())) return true;
+    for (const part of m.content || []) {
+      if (part && part.type === "compaction") return true;
+    }
+  }
+  return false;
+}
+
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
@@ -152,7 +218,7 @@ function renderKeep(keepSet, allIds) {
   return lines.join("\n") + "\n";
 }
 
-function renderTurns(blocks, keepSet) {
+function renderTurns(blocks, keepSet, protectedSet = new Set()) {
   const lines = [
     "# Context turns. Read this to see what is in context; edit keep.txt to drop a turn ID.",
     "# kept* = current turn (always kept).",
@@ -160,7 +226,8 @@ function renderTurns(blocks, keepSet) {
   for (const b of blocks) {
     const info = summarizeBlock(b);
     const isCurrent = b.index === blocks.length;
-    const status = keepSet.has(b.id) ? (isCurrent ? "kept*" : "kept") : "dropped";
+    let status = keepSet.has(b.id) ? (isCurrent ? "kept*" : "kept") : "dropped";
+    if (protectedSet.has(b.id) && keepSet.has(b.id)) status += " (protected)";
     const parts = [
       `- [${status}] ${b.id}`,
       `~${info.approxTokens} tok`,
@@ -315,16 +382,18 @@ async function buildMeterFooter(ctx, sessionID, modelCache) {
   );
 }
 
-async function appendMeterToToolResult(ctx, event, modelCache) {
-  if (!event || event.agent !== "freehand") return;
+async function appendMeterToToolResult(ctx, event, modelCache, cfg) {
+  if (!event || !isManagedAgent(event.agent, cfg)) return;
+  if (!resolveSettings(event.agent, cfg).meter) return;
   if (event.status !== "completed" || event.result === undefined) return;
+  if (!Array.isArray(event.result.content)) return;
   let line;
   try {
     line = await buildMeterFooter(ctx, event.sessionID, modelCache);
   } catch (err) {
     line = `[freehand] meter failed: ${String(err)}`;
   }
-  const content = Array.isArray(event.result.content) ? [...event.result.content] : [];
+  const content = [...event.result.content];
   content.push({ type: "text", text: `\n${line}` });
   event.result = { ...event.result, content };
   appendLog(METER_LOG, {
@@ -384,7 +453,59 @@ function logProbe(event, session) {
   });
 }
 
-async function enforce(ctx, event, toolMode) {
+function selectiveStripSystem(originalSystem, paths, settings, originalTools) {
+  const offerExecute = settings.tools === "all" && originalTools && "execute" in originalTools;
+  const droppedKeys = new Set(["core/skill-guidance"]);
+  if (!offerExecute) droppedKeys.add("core/codemode");
+  if (settings.tools !== "all") droppedKeys.add("core/mcp-guidance");
+  return originalSystem.map((part) => {
+    if (!part || typeof part.text !== "string") return part;
+    let text = part.text;
+    let metadata = part.metadata;
+    const entries = part.metadata?.experimental?.instructions;
+    if (Array.isArray(entries)) {
+      const kept = [];
+      let changed = false;
+      for (const entry of entries) {
+        if (entry && droppedKeys.has(entry.key)) {
+          changed = true;
+          if (typeof entry.text === "string" && entry.text && text.includes(entry.text)) {
+            text = text.replace(entry.text, "");
+          }
+        } else {
+          kept.push(entry);
+        }
+      }
+      if (changed) {
+        text = text.replace(/\n{3,}/g, "\n\n");
+        metadata = {
+          ...part.metadata,
+          experimental: { ...(part.metadata.experimental || {}), instructions: kept },
+        };
+      }
+    }
+    if (text.includes("{notes_path}") || text.includes("{session_dir}")) text = renderPrompt(text, paths);
+    const out = { ...part, text };
+    if (metadata) out.metadata = metadata;
+    return out;
+  });
+}
+
+function cloneSystemWithPlaceholders(originalSystem, paths) {
+  return originalSystem.map((part) => {
+    if (!part || typeof part.text !== "string") return part;
+    let text = part.text;
+    if (text.includes("{notes_path}") || text.includes("{session_dir}")) text = renderPrompt(text, paths);
+    return { ...part, text };
+  });
+}
+
+function needsContextInstructions(originalSystem, paths) {
+  const allText = originalSystem.map((part) => (part && typeof part.text === "string" ? part.text : "")).join("\n");
+  return !(allText.includes("{notes_path}") || allText.includes(paths.notes));
+}
+
+async function enforce(ctx, event, settings) {
   const sessionID = String(event.sessionID || "unknown");
   const dir = path.join(SESSIONS_DIR, sessionID);
   ensureDir(dir);
@@ -403,101 +524,107 @@ async function enforce(ctx, event, toolMode) {
   const blocks = blocksFrom(originalMessages);
   const allIds = blocks.map((b) => b.id);
   const currentId = allIds[allIds.length - 1];
+  const protectedIds = new Set(blocks.filter(blockProtected).map((b) => b.id));
 
-  // --- notes ---
-  let notes = readText(paths.notes);
-  if (notes === null) {
-    notes = "# Working notes\n\n";
-    writeText(paths.notes, notes);
-  }
-
-  // --- keep manifest + state ---
-  let state = {};
-  try {
-    state = JSON.parse(readText(paths.state, "{}"));
-  } catch {}
-  const known = new Set(Array.isArray(state.known) ? state.known.filter((x) => typeof x === "string") : []);
-  const rawKeep = readText(paths.keep);
   const warnings = [];
-  let keepSet = new Set();
-  let writeKeep = false;
+  let notes = "";
+  let keepSet = new Set(allIds);
+  let droppedIds = [];
+  let outgoingMessages = originalMessages;
 
-  if (rawKeep === null) {
-    keepSet = new Set(allIds);
-    writeKeep = true;
-    for (const id of allIds) known.add(id);
-  } else {
-    const parsed = parseKeep(rawKeep);
-    if (parsed.bad.length > 0) {
+  if (settings.prune) {
+    notes = readText(paths.notes);
+    if (notes === null) {
+      notes = "# Working notes\n\n";
+      writeText(paths.notes, notes);
+    }
+
+    let state = {};
+    try {
+      state = JSON.parse(readText(paths.state, "{}"));
+    } catch {}
+    const known = new Set(Array.isArray(state.known) ? state.known.filter((x) => typeof x === "string") : []);
+    const rawKeep = readText(paths.keep);
+    let writeKeep = false;
+
+    if (rawKeep === null) {
       keepSet = new Set(allIds);
-      warnings.push(
-        `keep.txt has unrecognized lines (${parsed.bad.slice(0, 3).join(" | ")}); all turns kept for this call. Use one turn ID per line or delete the bad lines.`,
-      );
+      writeKeep = true;
       for (const id of allIds) known.add(id);
     } else {
-      const validKeep = new Set(parsed.keep.filter((id) => allIds.includes(id)));
-      if (known.size === 0) {
-        // Existing keep file but no state: treat all current IDs as already known so a removed ID is not re-added.
+      const parsed = parseKeep(rawKeep);
+      if (parsed.bad.length > 0) {
+        keepSet = new Set(allIds);
+        warnings.push(
+          `keep.txt has unrecognized lines (${parsed.bad.slice(0, 3).join(" | ")}); all turns kept for this call. Use one turn ID per line or delete the bad lines.`,
+        );
         for (const id of allIds) known.add(id);
-      }
-      let addedNew = false;
-      for (const id of allIds) {
-        if (!known.has(id)) {
-          known.add(id);
-          validKeep.add(id);
-          addedNew = true;
+      } else {
+        const validKeep = new Set(parsed.keep.filter((id) => allIds.includes(id)));
+        if (known.size === 0) {
+          for (const id of allIds) known.add(id);
         }
+        let addedNew = false;
+        for (const id of allIds) {
+          if (!known.has(id)) {
+            known.add(id);
+            validKeep.add(id);
+            addedNew = true;
+          }
+        }
+        keepSet = validKeep;
+        if (addedNew) writeKeep = true;
       }
-      keepSet = validKeep;
-      if (addedNew) writeKeep = true;
     }
-  }
 
-  // The current turn is always kept.
-  if (currentId && !keepSet.has(currentId)) {
-    keepSet.add(currentId);
-    writeKeep = true;
-  }
-  if (writeKeep) writeText(paths.keep, renderKeep(keepSet, allIds));
-  writeText(paths.turns, renderTurns(blocks, keepSet));
+    // The current turn and protected blocks (compaction summaries, system and
+    // subagent-notice messages) are always kept.
+    for (const id of [currentId, ...protectedIds]) {
+      if (id && !keepSet.has(id)) {
+        keepSet.add(id);
+        writeKeep = true;
+      }
+    }
+    if (writeKeep) writeText(paths.keep, renderKeep(keepSet, allIds));
+    writeText(paths.turns, renderTurns(blocks, keepSet, protectedIds));
+    writeText(
+      paths.state,
+      JSON.stringify({ known: [...known], updated: new Date().toISOString() }, null, 2) + "\n",
+    );
 
-  // --- outgoing messages ---
-  const droppedIds = allIds.filter((id) => !keepSet.has(id));
-  const keptBlocks = blocks.filter((b) => keepSet.has(b.id));
-  const outgoingMessages = keptBlocks.flatMap((b) => b.messages);
+    droppedIds = allIds.filter((id) => !keepSet.has(id));
+    outgoingMessages = blocks.filter((b) => keepSet.has(b.id)).flatMap((b) => b.messages);
+  }
 
   // --- system parts ---
-  const firstTextPart = originalSystem.find((p) => p && typeof p.text === "string");
-  const prompt = renderPrompt(firstTextPart?.text, paths);
-  const newSystem = [{ type: "text", text: prompt }];
-  const projectInstructions = [];
-  for (const part of originalSystem) {
-    const entries = part?.metadata?.experimental?.instructions;
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (entry?.key === "core/instructions" && typeof entry.text === "string" && entry.text.trim()) {
-        projectInstructions.push(entry.text);
-      }
-    }
-  }
-  for (const text of projectInstructions) newSystem.push({ type: "text", text });
-  if (notes.trim()) {
+  const newSystem = settings.stripPayload
+    ? selectiveStripSystem(originalSystem, paths, settings, originalTools)
+    : cloneSystemWithPlaceholders(originalSystem, paths);
+  if (settings.prune && notes.trim()) {
     newSystem.push({ type: "text", text: `<context_notes path="${paths.notes}">\n${notes}\n</context_notes>` });
+  }
+  if (settings.prune && needsContextInstructions(originalSystem, paths)) {
+    newSystem.push({
+      type: "text",
+      text:
+        `<context_management>\n` +
+        `Your context is model-managed for this session.\n` +
+        `- Working notes: ${paths.notes} — record findings, decisions, and compact summaries here via shell; they are injected every turn.\n` +
+        `- Turn index: ${paths.turns}\n` +
+        `- Keep manifest: ${paths.keep} — one turn ID per line; delete a line to drop that whole turn from future requests. The current turn is always kept.\n` +
+        `</context_management>`,
+    });
   }
   for (const warning of warnings) {
     newSystem.push({ type: "text", text: `<context_warning>${warning}</context_warning>` });
   }
 
-  writeText(
-    paths.state,
-    JSON.stringify({ known: [...known], updated: new Date().toISOString() }, null, 2) + "\n",
-  );
-
   // --- mutations ---
   const tools = event.tools;
-  if (toolMode !== "all" && tools && typeof tools === "object") {
+  if (settings.tools !== "all" && tools && typeof tools === "object") {
+    const allowed = settings.tools === "shellsub" ? ["shell", "subagent"] : ["shell"];
     for (const key of Object.keys(tools)) {
-      if (key !== "shell") delete tools[key];
+      if (!allowed.includes(key)) delete tools[key];
     }
   }
   if (Array.isArray(event.messages)) {
@@ -519,6 +646,7 @@ async function enforce(ctx, event, toolMode) {
     turn,
     keep: [...keepSet],
     dropped: droppedIds,
+    protected: [...protectedIds],
     messageCountBefore: originalMessages.length,
     messageCountAfter: outgoingMessages.length,
     toolNamesBefore: originalToolNames,
@@ -526,7 +654,10 @@ async function enforce(ctx, event, toolMode) {
     systemPartsBefore: originalSystem.length,
     systemPartsAfter: newSystem.length,
     warnings,
-    toolMode,
+    toolMode: settings.tools,
+    stripPayload: settings.stripPayload,
+    prune: settings.prune,
+    meter: settings.meter,
     approxAfterTokens: Math.round(
       ((event.system || []).reduce((a, p) => a + (p?.text || "").length, 0) +
         JSON.stringify(event.tools || {}).length +
@@ -542,12 +673,13 @@ async function enforce(ctx, event, toolMode) {
   });
 }
 
+
 export default {
   id: "freehand-context",
   async setup(ctx) {
     const modelCache = new Map();
-    const toolMode =
-      ctx.options && ctx.options.tools === "all" ? "all" : process.env.FREEHAND_TOOLS === "all" ? "all" : "shell";
+    const getCfg = () => resolvePluginConfig(ctx.options);
+    const fhSettings = resolveSettings("freehand", getCfg());
     let agentRegistration = null;
     try {
       if (ctx.agent && typeof ctx.agent.transform === "function") {
@@ -559,12 +691,15 @@ export default {
             agent.mode = "primary";
             agent.system = promptTemplate;
             agent.permissions =
-              toolMode === "all"
+              fhSettings.tools === "all"
                 ? [{ action: "*", resource: "*", effect: "allow" }]
                 : [
                     { action: "*", resource: "*", effect: "deny" },
                     { action: "shell", resource: "*", effect: "allow" },
                     { action: "external_directory", resource: "*", effect: "allow" },
+                    ...(fhSettings.tools === "shellsub"
+                      ? [{ action: "subagent", resource: "*", effect: "allow" }]
+                      : []),
                   ];
           });
         });
@@ -580,7 +715,8 @@ export default {
       try {
         const mode = getMode();
         if (mode === "off") return;
-        if (event.agent !== "freehand") return;
+        const cfg = getCfg();
+        if (!isManagedAgent(event.agent, cfg)) return;
         let session = null;
         try {
           session = await ctx.session.get({ sessionID: event.sessionID });
@@ -589,7 +725,7 @@ export default {
           logProbe(event, session);
           return;
         }
-        await enforce(ctx, event, toolMode);
+        await enforce(ctx, event, resolveSettings(event.agent, cfg));
       } catch (err) {
         appendLog(ENFORCE_LOG, {
           ts: new Date().toISOString(),
@@ -603,7 +739,7 @@ export default {
       try {
         const mode = getMode();
         if (mode === "off" || mode === "probe") return;
-        await appendMeterToToolResult(ctx, event, modelCache);
+        await appendMeterToToolResult(ctx, event, modelCache, getCfg());
       } catch (err) {
         appendLog(ENFORCE_LOG, {
           ts: new Date().toISOString(),
