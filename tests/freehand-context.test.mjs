@@ -266,3 +266,17 @@ test("keep.txt rewrite stays well-formed under concurrent deletion (#13)", async
   assert.ok(ids.length >= 2, "valid ids: " + ids.join(","));
   for (const id of ids) assert.match(id, /^t\d+$/);
 });
+
+test("goal: goal/resume turns inject <goal_management>, ordinary turns do not", async () => {
+  const h = makeCtx();
+  await plugin.setup(h.ctx);
+  const goalEv = baseEvent("sess-goal", [msg("user", "A goal is now active for this session. Work toward it across turns until it is met. Objective: ship it.")]);
+  await runContext(h, goalEv);
+  assert.ok(goalEv.system.some((p) => String(p.text).includes("<goal_management>")), "injected on goal activation");
+  const resumeEv = baseEvent("sess-goal", [msg("user", "resume goal, but fix the pause behavior first")]);
+  await runContext(h, resumeEv);
+  assert.ok(resumeEv.system.some((p) => String(p.text).includes("<goal_management>")), "injected on resume");
+  const plainEv = baseEvent("sess-goal", [msg("user", "just run ls please")]);
+  await runContext(h, plainEv);
+  assert.ok(!plainEv.system.some((p) => String(p.text).includes("<goal_management>")), "not injected on ordinary turns");
+});

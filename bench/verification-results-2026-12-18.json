@@ -1,7 +1,7 @@
 {
   "date": "2026-12-18",
   "safety_snapshot_commit": "d67fb3e",
-  "tests": {"file": "tests/freehand-context.test.mjs", "pass": 14, "fail": 0},
+  "tests": {"file": "tests/freehand-context.test.mjs", "pass": 15, "fail": 0, "note": "15th test = goal/resume injection (2026-12-18 follow-up)"},
   "ping_matrix_clean_profile_muse": [
     {"tools": "shell", "effort": "low", "first_full_input": 1372},
     {"tools": "all", "effort": "low", "first_full_input": 1905},

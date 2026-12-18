@@ -83,7 +83,12 @@ Plain-JS V2 server plugin (no build step), `Plugin` object id `freehand-context`
    researcher/explore (all on, all tools),
    everything else (meter+prune on, stripPayload off, all tools). When `prune` is on
    for an agent whose prompt doesn't mention the files, a short
-   `<context_management>` instructions part is injected. Config file is re-read on
+   `<context_management>` instructions part is injected. If the current turn carries a framework goal
+   (activation or resume marker), a `<goal_management>` part is injected telling
+   the agent to verify with tool evidence before ending its turn and to state
+   completion explicitly with evidence — freehand's "reply without a tool ends
+   the task" rule otherwise strands framework goals in paused state (there is no
+   goal API in the v2.6.3 plugin docs to call). Config file is re-read on
    every hook call (live); when a registration-relevant setting (tools/subagents/
    guard) changes, the context hook calls `ctx.agent.reload()` once so registered
    permissions replay too. Invalid `tools` values from options/file/env are ignored

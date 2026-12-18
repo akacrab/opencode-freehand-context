@@ -690,6 +690,23 @@ function cloneSystemWithPlaceholders(originalSystem, paths) {
   });
 }
 
+const GOAL_MARKER_RE = /a goal is now active|\bresume goal\b|active goal|goal is now|objective below|<active_goal>|\bgoal objective\b/i;
+function currentTurnText(blocks) {
+  const last = blocks[blocks.length - 1];
+  if (!last) return "";
+  return last.messages.filter((m) => m && m.role === "user").map((m) => contentText(m.content)).join("\n");
+}
+function goalManagementText() {
+  return (
+    `<goal_management>\n` +
+    `An objective/goal is active or has been resumed in this session. Ending your turn does not complete it.\n` +
+    `- Verify the objective with tool evidence (tests, git status/log/remote, command output) before stopping; a claim without evidence does not count.\n` +
+    `- If verification fails or is incomplete, keep working with tool calls instead of ending the turn.\n` +
+    `- When verification passes, end with a reply that explicitly says the goal is complete and cites the evidence.\n` +
+    `- After a pause/resume, re-check actual state (files, git, remote) — do not trust notes or memory alone.\n` +
+    `</goal_management>`
+  );
+}
 function needsContextInstructions(originalSystem, paths) {
   const allText = originalSystem.map((part) => (part && typeof part.text === "string" ? part.text : "")).join("\n");
   return !(allText.includes("{notes_path}") || allText.includes(paths.notes));
@@ -841,6 +858,9 @@ async function enforce(ctx, event, settings) {
         `</context_management>`,
     });
   }
+  const goalText = currentTurnText(blocks);
+  const goalDetected = GOAL_MARKER_RE.test(goalText);
+  if (goalDetected) newSystem.push({ type: "text", text: goalManagementText() });
   for (const warning of [...new Set(warnings)]) {
     newSystem.push({ type: "text", text: `<context_warning>${warning}</context_warning>` });
   }
@@ -873,6 +893,7 @@ async function enforce(ctx, event, settings) {
     keep: [...keepSet],
     dropped: droppedIds,
     droppedParts: [...droppedPartSet],
+    goalDetected,
     protected: [...protectedIds],
     messageCountBefore: originalMessages.length,
     messageCountAfter: outgoingMessages.length,

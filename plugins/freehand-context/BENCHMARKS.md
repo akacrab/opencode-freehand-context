@@ -291,3 +291,23 @@ include cache reads (possible meter `context` double-count; compare against
 provider consoles); very-long-session live compaction behavior (simulated-compaction
 test only); full 3-trial harder sweeps and per-feature ablations (harnesses in
 `bench/`, pilots above only); token cost at non-Go pricing.
+
+## 10. Goal completion support (2026-12-18, follow-up)
+
+Problem observed live: a framework goal completed and verified, then the agent's
+final prose reply ended the turn and the goal sat **paused** (it only resumed when
+the user typed "resume goal"). Root cause: freehand's prompt says "reply without
+calling a tool ends the task", which conflicts with the goal loop's
+verify-before-you-stop rule; and the v2.6.3 plugin API exposes no goal
+completion/resume method to call instead (checked plugin + CLI docs and
+`opencode session --help` — no goal surface).
+
+Fix (prompt + hook, the parts the plugin controls): `prompt.md` gains a Goals
+paragraph (verify with evidence, keep working instead of ending the turn, state
+completion explicitly with evidence, re-check state after a resume instead of
+trusting notes); the context hook detects goal activation/resume markers in the
+current turn and injects a `<goal_management>` part with the same protocol, logged
+as `goalDetected` in enforce.log. Covered by test 15 in
+`tests/freehand-context.test.mjs` (15/15). If OpenCode later exposes a goal API,
+wire a real completion call then; until then the evidence-citing final reply is
+the completion signal the reviewer sees.
