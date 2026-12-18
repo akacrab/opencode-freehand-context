@@ -1,0 +1,59 @@
+# Dependencies / build
+node_modules/
+dist/
+build/
+coverage/
+.nyc_output/
+.turbo/
+*.tsbuildinfo
+
+# Python (bench scripts)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+
+# Logs & runtime scratch (plugin writes these under ~/.local/share/opencode/freehand/,
+# but ignore any copies made inside the repo during local testing)
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+last-session.json
+mode.json
+
+# Benchmark outputs (regenerable; raw artifacts live outside the repo)
+bench/runs/
+bench/*/runs/
+bench/results.jsonl
+bench/*/results.jsonl
+**/runs/*-stdout.jsonl
+**/runs/*-stderr.txt
+
+# OpenCode / Freehand runtime data if ever pointed into the repo
+sessions/
+plugins/freehand-context/sessions/
+*.db
+*.db-shm
+*.db-wal
+auth.json
+account.json
+service.json
+
+# Test homes / profiles created during testing
+.test-home*/
+opencode-freehand-test/
+opencode-freehand-shelltest/
+opencode-freehand-alltest/
+
+# OS / editor
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

@@ -1,0 +1,17 @@
+{
+  "name": "opencode-freehand-context",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./server.js"
+  },
+  "description": "FreeHand-style agent for OpenCode: plugin-registered shell-only agent, model-managed notes/turn pruning, per-tool-result meter.",
+  "files": [
+    "server.js",
+    "prompt.md",
+    "README.md",
+    "BENCHMARKS.md",
+    "LICENSE"
+  ]
+}

@@ -1,0 +1,181 @@
+# Freehand plugin — benchmark findings
+
+Date: 2026-12-18. Harness: local `freehand-context` plugin + agent definitions in
+`~/.config/opencode/opencode.json` (global) and the isolated clean profile in
+`~/.config/opencode-freehand/` (launcher: `~/.local/bin/opencode-freehand`).
+
+This document records the experiments run while adapting Microsoft FreeHand
+(https://github.com/microsoft/FreeHand) into OpenCode, and the conclusions drawn.
+Raw artifacts: `~/.local/share/opencode/freehand/bench-max-1/` (`bench.py`,
+`results.jsonl`, `runs/<task>-<arm>/run-stdout.jsonl`, plus per-sweep subdirectories).
+
+## Method (clean-sandbox A/B)
+
+- Two minimal config profiles differing **only in agent**: `freehand`
+  (shell-only permissions, adapted FreeHand prompt, plugin-enforced payload/notes/meter)
+  vs `yolo` (previous full-tool agent definition). Both profiles contain the same
+  plugin code; the plugin scopes itself to `agent === "freehand"` and is a no-op for `yolo`.
+- Each run: fresh task directory, empty `OPENCODE_TEST_HOME`, project config and
+  `CLAUDE.md` discovery disabled, `opencode run --standalone --auto --agent <agent>
+  -m <model> --format json`. No global plugins, MCP servers, skills, or
+  `AGENTS.md` are loaded in either arm.
+- Tasks (exact-spec, hidden-test graded after the agent finishes):
+  `ping` control ("Reply with exactly: OK"), `csv` totals from scratch,
+  `lru` recency bugfix, `logs` analyzer from scratch, `retry` helper to spec.
+  Hidden pytest files are copied into the work dir only after the agent run ends.
+- Metrics per run: pass/fail, wall time, model calls (step finishes), tool calls by name,
+  first-step full input (input + cache read + cache write), total full input over all calls,
+  output + reasoning tokens, reported cost (always $0 on OpenCode Go subscriptions) and an
+  estimated cost at Go list prices (cache-write priced at input price; see per-model rates below).
+- **Limitations:** 1 trial per cell, small/easy tasks (ceiling effect — almost everything
+  passes), exact specs. Numbers support rejecting wasteful configurations and measuring
+  structural token/call differences; they do not prove quality differences on hard,
+  ambiguous work. Wall time has provider-latency noise at these task sizes.
+
+## 1. Static prompt payload (drives everything below)
+
+| Setup | First-turn full input (tokens) | Tools sent |
+|---|---:|---|
+| Global config, old yolo (skills + MCP + Code Mode + GodotPrompter card) | 15,910 | 12 |
+| Global config, freehand agent + plugin | 3,640 | 1 (`shell`) |
+| Clean profile, yolo | ~6,038–6,231 | built-in toolset |
+| Clean profile, freehand | ~1,041–1,371 | 1 (`shell`) |
+
+The global-stack tax (skill catalog ~97 skills, session card, MCP guidance, Code Mode)
+is ~3K+ tokens before turn 1 in addition to OpenCode's base additions. The plugin's
+`context` hook rebuilds the system payload (FreeHand prompt + project instructions +
+notes) and whitelists tools to `shell`; the `execute.after` hook appends the meter
+footer to each completed tool result.
+
+## 2. Muse Ember 1.1 — freehand vs yolo at `max` (5 tasks incl. ping)
+
+Model: `opencode-go/muse-ember-1.1#max`. Est. prices: $0.07/M input, $0.002/M cache-read, $0.35/M output.
+
+| Task | Arm | Pass | Wall | Calls | Tools | First full | Total full input | Out+reasoning | Est. |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ping | freehand | ✅ | 3.6s | 1 | 0 | 1,209 | 1,209 | 13 | $0.0001 |
+| ping | yolo | ✅ | 4.5s | 1 | 0 | 6,038 | 6,038 | 14 | $0.0002 |
+| csv | freehand | ✅ | 13.6s | 5 | 4 | 1,307 | 15,098 | 2,267 | $0.0011 |
+| csv | yolo | ✅ | 15.5s | 6 | 5 | 6,144 | 46,402 | 3,071 | $0.0017 |
+| lru | freehand | ✅ | 12.8s | 5 | 4 | 1,371 | 16,376 | 2,515 | $0.0013 |
+| lru | yolo | ✅ | 15.2s | 7 | 6 | 6,200 | 52,742 | 2,524 | $0.0014 |
+| logs | freehand | ✅ | 10.2s | 5 | 4 | 1,355 | 13,547 | 1,556 | $0.0008 |
+| logs | yolo | ✅ | 10.7s | 6 | 5 | 6,186 | 42,767 | 1,622 | $0.0008 |
+| retry | freehand | ✅ | 15.4s | 5 | 4 | 1,366 | 14,563 | 3,006 | $0.0014 |
+| retry | yolo | ✅ | 18.1s | 8 | 7 | 6,195 | 64,264 | 4,044 | $0.0019 |
+
+Totals (incl. ping): freehand 5/5, 55.6s, 21 calls, 60,793 full-input tokens, ~$0.0048;
+yolo 5/5, 64.0s, 28 calls, 212,213 tokens, ~$0.0060. First-turn prefix means:
+freehand 1,322 vs yolo 6,153 tokens (−79%).
+
+## 3. Muse Ember 1.1 — effort ladder (freehand agent, 4 coding tasks)
+
+| Effort | Pass | Wall | Calls | Tools | Total full input | Reasoning | Est. |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| max | 4/4 | 52.0s | 20 | 16 | 59,584 | 4,201 | $0.0047 |
+| default | 4/4 | 52.4s | 19 | 15 | 59,254 | 5,228 | $0.0049 |
+| high | 4/4 | 45.0s | 19 | 15 | 49,693 | 3,065 | $0.0038 |
+| medium | 4/4 | 38.6s | 16 | 12 | 36,777 | 2,075 | $0.0032 |
+| low | 4/4 | 38.2s | 16 | 12 | 36,175 | 1,574 | $0.0030 |
+| minimal | 4/4 | 27.2s | 12 | 8 | 21,095 | 271 | $0.0018 |
+| yolo @ max (ref) | 4/4 | 59.5s | 27 | 23 | 206,175 | 5,082 | $0.0058 |
+| yolo @ high (ref) | 4/4 | 52.2s | 25 | 21 | 180,849 | 2,880 | $0.0048 |
+
+Every effort passed everything. Calls and tokens fall monotonically down the ladder
+(minimal batches work into fewer, larger shell commands: 12 calls / 8 tool calls total),
+but minimal's reasoning budget is effectively zero (271 tokens across 4 tasks) — fine for
+exact-spec chores, risky for ambiguous work. `default` behaved like `max` (highest
+reasoning spend, 5,228) and is not a savings setting. Recommended daily setting for this
+model: **medium** (low within noise); `high`/`max` per-session for hard tasks.
+
+## 4. DeepSeek V4.1 Flash 1214 — freehand vs yolo per effort (4 coding tasks)
+
+Model: `opencode-go/deepseek-v4.1-flash[#[low|high|max]]` (`default` = no variant suffix).
+Est. prices (off-peak base): $0.15/M input, $0.003/M cache-read, $0.60/M output.
+
+| Effort | Agent | Pass | Wall | Calls | Tools | Total full input | Reasoning | Est. |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| default | freehand | 4/4 | 71.1s | 15 | 11 | 27,113 | 528 | $0.0040 |
+| default | yolo | 3/4 | 84.6s | 18 | 17 | 123,555 | 1,198 | $0.0077 |
+| low | freehand | 4/4 | 55.9s | 13 | 9 | 21,964 | 504 | $0.0034 |
+| low | yolo | 4/4 | 66.3s | 18 | 16 | 124,437 | 378 | $0.0071 |
+| high | freehand | 4/4 | 63.3s | 15 | 11 | 25,546 | 427 | $0.0038 |
+| high | yolo | 4/4 | 83.2s | 21 | 17 | 143,626 | 790 | $0.0065 |
+| max | freehand | 4/4 | 89.3s | 14 | 10 | 27,724 | 1,558 | $0.0053 |
+| max | yolo | 4/4 | 87.1s | 19 | 17 | 135,166 | 1,955 | $0.0086 |
+
+Notes:
+
+- Yolo at `default` failed the csv task in its single trial (2 of 3 hidden tests) — the
+  only failure in the whole series. Its work directory was overwritten by later configs,
+  so the exact cause was not preserved; treat as a yellow flag, not proof.
+- At every effort, freehand processed 4.6–5.7× fewer input tokens than yolo, cost roughly
+  half as much, and used fewer model/tool calls. The agent effect (~5× tokens) dwarfs the
+  effort effect (~±25%, mostly latency noise) for this model: reasoning spend stays small
+  (427–1,558 tokens per 4-task batch) except at `max`, which was slowest and most expensive
+  under both agents with no quality gain.
+- Recommended daily setting if staying on DeepSeek: **low** (`default` equivalent within noise).
+
+## 5. Context management behavior
+
+In all clean-sandbox freehand runs, the model never wrote to `notes.md` beyond its header
+and never dropped a turn (0 dropped in every session directory): the tasks finish in
+3–5 calls, far below any context pressure. This matches prior public results (native
+FreeHand logs showed 0/18 transcript edits in dolphin278/freehand-ports' benchmark).
+The notes/keep/pruning mechanism is therefore best understood as long-session insurance,
+not the source of the short-task wins — those come from the small static prefix, single
+tool, meter, and fewer steps.
+
+## 6. Verdict
+
+1. **Agent: freehand as default.** Quality tied with yolo everywhere except one yolo
+   failure; efficiency wins replicate across 10 configurations (2 models × efforts):
+   ~71–79% smaller first-turn input, ~3.5–5.7× fewer total input tokens, 25–30% fewer
+   model calls, modest wall-time advantage. The effect is structural, not model-specific.
+2. **Effort:** Muse Ember → `medium` daily (`minimal` only for mechanical work,
+   `high`/`max` per-session for hard tasks; avoid `default`). DeepSeek V4.1 Flash → `low`
+   or `default` daily; avoid `max`.
+3. **Keep `yolo` available** for work that needs the full toolset/MCP/skills stack;
+   in the global config it costs ~15.9K first-turn tokens vs freehand's ~3.6K.
+
+## Reproduce
+
+```sh
+cd ~/.local/share/opencode/freehand/bench-max-1
+python3 bench.py                 # Muse #max, freehand vs yolo, 5 tasks
+python3 effort_sweep.py          # Muse freehand high/default + yolo high
+python3 effort_sweep2.py         # Muse freehand medium/low/minimal
+python3 deepseek_sweep.py        # DeepSeek freehand default/low/high/max
+python3 deepseek_yolo_sweep.py   # DeepSeek yolo default/low/high/max
+```
+
+Grading uses `uv run --with pytest` (the bench host Python has no pytest).
+Results append to each sweep's `results.jsonl`; per-run JSON event logs are kept in
+`runs/<task>-<arm>/run-stdout.jsonl` (overwritten when a sweep re-runs the same cell).
+
+## 7. Tool restriction A/B — same freehand agent/prompt, tools toggled (effort `high`)
+
+The plugin gained a `tools` option (`"shell"` default, `"all"` via config
+`options.tools` or `FREEHAND_TOOLS=all`): with `"all"` the registered agent allows
+every tool and the context hook does not whitelist tools down to `shell`; prompt,
+notes/pruning, and meter behavior are unchanged. A/B in two clean test profiles
+(configs define no agents; the agent comes from the plugin). Ping control:
+Muse first-turn full input: shell 1213 vs all-tools 3926 tokens; DeepSeek first-turn full input: shell 1049 vs all-tools 3818 tokens.
+
+| Model (`#high`) | Tools | Pass | Wall | Calls | Tool calls | Total full input | Reasoning | Est. |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Muse Ember 1.1 | shell only | 4/4 | 51.0s | 19 | 15 | 54,356 | 4,149 | $0.0045 |
+| Muse Ember 1.1 | all tools | 4/4 | 49.2s | 26 | 23 | 133,291 | 2,553 | $0.0036 |
+| DeepSeek V4.1 Flash | shell only | 4/4 | 64.6s | 15 | 11 | 26,909 | 480 | $0.0040 |
+| DeepSeek V4.1 Flash | all tools | 4/4 | 87.2s | 24 | 23 | 121,405 | 980 | $0.0069 |
+Event logs confirm the toggle: shell arm sends only `['shell']`; all-tools arm sends
+the full 12-tool list (edit, glob, grep, question, read, shell, skill, subagent,
+webfetch, websearch, write, execute).
+
+Reading: quality ties everywhere (4/4 coding + ping in all four cells). All-tools costs
+~2.5–4.5× the input tokens of shell-only (tool schemas plus read/edit round-trips).
+For DeepSeek it is worse on every axis (also +73% est. cost, +60% calls, +35% wall).
+For Muse the dollar estimate slightly favors all-tools (~$0.0036 vs ~$0.0045) only
+because reasoning spend drops when the model acts through dedicated tools — input is
+nearly free for this model — while calls still rise 19 → 26. One effort level (`high`)
+is enough to see the structural effect; it is not effort-dependent.
