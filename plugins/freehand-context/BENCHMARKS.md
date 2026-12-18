@@ -34,6 +34,11 @@ Raw artifacts: `~/.local/share/opencode/freehand/bench-max-1/` (`bench.py`,
 
 ## 1. Static prompt payload (drives everything below)
 
+> **Staleness note (2026-12-18 fix round):** §1–2 payload numbers predate the
+> selective-strip change (§8 says the freehand prefix rises slightly) and the
+> later default change from `shellsub` to shell-only. Treat §1 as historical;
+> §9 re-measures the current prefix.
+
 | Setup | First-turn full input (tokens) | Tools sent |
 |---|---:|---|
 | Global config, old yolo (skills + MCP + Code Mode + GodotPrompter card) | 15,910 | 12 |
@@ -84,8 +89,9 @@ freehand 1,322 vs yolo 6,153 tokens (−79%).
 Every effort passed everything. Calls and tokens fall monotonically down the ladder
 (minimal batches work into fewer, larger shell commands: 12 calls / 8 tool calls total),
 but minimal's reasoning budget is effectively zero (271 tokens across 4 tasks) — fine for
-exact-spec chores, risky for ambiguous work. `default` behaved like `max` (highest
-reasoning spend, 5,228) and is not a savings setting. Recommended daily setting for this
+exact-spec chores, risky for ambiguous work. `default` matched `max` on total input
+(59,254 vs 59,584) but actually had the *highest* reasoning spend (5,228 vs 4,201) —
+"≈ max" in tokens, not in reasoning, and not a savings setting either way. Recommended daily setting for this
 model: **medium** (low within noise); `high`/`max` per-session for hard tasks.
 
 ## 4. DeepSeek V4.1 Flash 1214 — freehand vs yolo per effort (4 coding tasks)
@@ -129,9 +135,12 @@ tool, meter, and fewer steps.
 ## 6. Verdict
 
 1. **Agent: freehand as default.** Quality tied with yolo everywhere except one yolo
-   failure; efficiency wins replicate across 10 configurations (2 models × efforts):
-   ~71–79% smaller first-turn input, ~3.5–5.7× fewer total input tokens, 25–30% fewer
-   model calls, modest wall-time advantage. The effect is structural, not model-specific.
+   failure; efficiency wins replicate across the **6 paired comparisons** actually run
+   (Muse Ember at max+high, DeepSeek at all four efforts; 10 freehand cells total,
+   but not 10 independent A/B pairs): ~71–79% smaller first-turn input,
+   ~3.5–5.7× fewer total input tokens, **17–29%** fewer model calls (DeepSeek
+   `default` is 15 vs 18 = 17%; all other pairs 25–29%), modest wall-time advantage.
+   The effect is structural, not model-specific.
 2. **Effort:** Muse Ember → `medium` daily (`minimal` only for mechanical work,
    `high`/`max` per-session for hard tasks; avoid `default`). DeepSeek V4.1 Flash → `low`
    or `default` daily; avoid `max`.
@@ -155,7 +164,7 @@ Results append to each sweep's `results.jsonl`; per-run JSON event logs are kept
 
 ## 7. Tool restriction A/B — same freehand agent/prompt, tools toggled (effort `high`)
 
-The plugin gained a `tools` option (`"shell"` default, `"all"` via config
+The plugin gained a `tools` option (`"shell"`/`"shellsub"`/`"all"` via config
 `options.tools` or `FREEHAND_TOOLS=all`): with `"all"` the registered agent allows
 every tool and the context hook does not whitelist tools down to `shell`; prompt,
 notes/pruning, and meter behavior are unchanged. A/B in two clean test profiles
@@ -177,8 +186,10 @@ Reading: quality ties everywhere (4/4 coding + ping in all four cells). All-tool
 For DeepSeek it is worse on every axis (also +73% est. cost, +60% calls, +35% wall).
 For Muse the dollar estimate slightly favors all-tools (~$0.0036 vs ~$0.0045) only
 because reasoning spend drops when the model acts through dedicated tools — input is
-nearly free for this model — while calls still rise 19 → 26. One effort level (`high`)
-is enough to see the structural effect; it is not effort-dependent.
+nearly free for this model — while calls still rise 19 → 26. Only effort `high` was
+tested for coding tasks, so effort-dependence of the *coding* effect is **unknown**;
+§9 adds ping-level payload measurements at other efforts (structural prefix effect
+only, not task quality).
 
 ## 8. Generalization (per-agent features) + selective strip
 
@@ -207,3 +218,76 @@ Verified live: a freehand parent launched `researcher`, received its
 file:line answer. Pure `"shell"` mode remains available via the tools option.
 Benchmarks in §2–7 used pure shell-only; expect a small prefix increase from the
 subagent tool schema when delegation is enabled.
+
+## 9. Verification round (2026-12-18 fix round)
+
+Driven by an external review (33 points). Safety snapshot `d67fb3e` was committed
+and pushed before any fixes. Machine-readable numbers from this section:
+`bench/verification-results-2026-12-18.json`. Scripts: `bench/ping_matrix.py`,
+`bench/ablation_ping.py`, `bench/harder.py`; tests: `tests/freehand-context.test.mjs`.
+
+**Unit/integration tests (mock V2 ctx): 14/14 pass**
+`HOME=$(mktemp -d) node --test tests/freehand-context.test.mjs`. Cover: shell-only
+registration with guard deny patterns after the allow and no `external_directory`;
+loud registration failure; live-config `agent.reload()` + subagent allowlist replay;
+selective strip (skill-guidance kept when `skill` offered; unverified instruction
+text kept + warned; `{turns_path}`-only substitution); header-only notes not
+injected; stable turn IDs across simulated compaction + whole-turn drop; compaction
+protection vs assistant-spoof droppability; sub-turn `drop tN/pM` pruning;
+meter (cache-write at input price, partial-cost estimation, prior-footer stripping,
+string/object result shapes, incremental scan, turn-elapsed label); guard
+(tool + shell layers, safe/quoted commands pass, `FREEHAND_GUARD=off`); invalid
+`FREEHAND_TOOLS` ignored; synchronous cleanup.
+
+**Live verification (standalone `opencode run`, empty-config profile unless noted):**
+- Plugin-only registration works (agent comes from the plugin in an empty profile);
+  results below were produced by these runs.
+- Guard: asking the agent to run a privilege-escalation command returned the
+  `[freehand guard] blocked catastrophic shell command` error verbatim; the command
+  did not execute. After removing the duplicate config permissions (below), the
+  permission layer likewise returned `permission.rejected` for a deny-pattern
+  command on the clean profile.
+- **Transform order measured:** with a config-defined `freehand` (`system` marker),
+  probe.log showed the *config* prompt, not the plugin's; and with config allow-all
+  permissions, a plugin-deny-pattern command ran. Config-defined fields win over
+  plugin transform fields. Local fix applied: `~/.config/opencode/opencode.json` and
+  the clean profile now define only `agents.freehand.model` (backups `*.pre-fix33.bak`).
+- Meter `turn … | … elapsed` format confirmed live in an interactive session.
+
+**Ping matrix — tools × effort (Muse Ember 1.1, first-turn full input):**
+
+| Profile | Tools | Effort | First full input |
+|---|---|---:|---:|
+| clean profile | shell | low | 1,372 |
+| clean profile | all | low | 1,905 |
+| clean profile | shell | max | 1,377 |
+| clean profile | all | max | 1,908 |
+| empty-conf-type profile | shell | low | 1,563 |
+| empty-conf-type profile | all | low | 6,621 |
+
+Reading: prefix is effort-independent (low ≈ max), confirming §7's structural
+interpretation at ping level. Coding-task effort-dependence remains untested.
+Note the empty-profile all-tools prefix (6,621) is *higher* than §7's 3,926: the
+selective strip (post-§7) now keeps date/environment/skill-guidance text that the
+old full rebuild dropped — a correctness-over-tokens trade, now measured both ways.
+
+**Ablation pilot (empty profile, ping, low):** plugin enforce 1,408 vs mode-off
+1,314 first-turn tokens (+94). Mode-off only disables hooks — registration
+permissions (shell-only) still apply — so this isolates hook payload (notes/strip/
+whitelist bookkeeping), not the tool restriction, which is permission-level.
+Individual prompt/meter/strip ablations were not run; do not attribute the §2–§4
+agent effect to any single component beyond tools+prefix jointly.
+
+**Harder multi-file pilot (`bench/harder.py`, DeepSeek default, 2 trials/arm):**
+two-file pricing/report bugfix (discount-before-tax, half-up rounding), hidden
+pytest (4 tests) copied in after each run. Freehand 2/2 pass (3 calls, ~5.9K total
+full input per run); yolo-clean 2/2 pass (6 calls, ~42.7K). Quality tied again;
+structural token/call gap replicated on a multi-file task. Still exact-spec —
+ambiguous-work quality and full 3-trial sweeps remain unmeasured, and no quality
+claim beyond these trials is made.
+
+**Still unverified / accepted risks:** whether provider `input` tokens already
+include cache reads (possible meter `context` double-count; compare against
+provider consoles); very-long-session live compaction behavior (simulated-compaction
+test only); full 3-trial harder sweeps and per-feature ablations (harnesses in
+`bench/`, pilots above only); token cost at non-Go pricing.

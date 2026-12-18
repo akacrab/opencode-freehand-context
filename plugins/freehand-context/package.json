@@ -13,5 +13,8 @@
     "README.md",
     "BENCHMARKS.md",
     "LICENSE"
-  ]
+  ],
+  "scripts": {
+    "test": "HOME=$(mktemp -d) node --test ../../tests/freehand-context.test.mjs"
+  }
 }
