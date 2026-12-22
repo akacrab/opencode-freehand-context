@@ -88,15 +88,28 @@ function catastrophicReason(cmd, depth = 0) {
   return null;
 }
 const warnedInvalid = new Set();
+const CUSTOM_TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
 function validTools(value, source) {
   if (value === undefined || value === null || value === "") return undefined;
-  if (VALID_TOOLS.includes(value)) return value;
+  if (typeof value === "string" && VALID_TOOLS.includes(value)) return value;
+  if (Array.isArray(value) && value.length > 0) {
+    if (value.every((x) => typeof x === "string" && CUSTOM_TOOL_NAME_RE.test(x))) {
+      return [...new Set(value)];
+    }
+  }
   const k = source + ":" + String(value);
   if (!warnedInvalid.has(k)) {
     warnedInvalid.add(k);
     appendLog(ENFORCE_LOG, { ts: new Date().toISOString(), warning: `invalid tools value ${JSON.stringify(value)} from ${source}; ignoring it`, invalidTools: String(value), source });
   }
   return undefined;
+}
+function allowedToolsFor(settings) {
+  const t = settings.tools;
+  if (t === "all") return null;
+  if (t === "shellsub") return ["shell", "subagent", "goal"];
+  if (Array.isArray(t)) return [...new Set(["goal", ...t])];
+  return ["shell", "goal"];
 }
 
 const BUILTIN_AGENT_DEFAULTS = {
@@ -892,7 +905,7 @@ async function enforce(ctx, event, settings) {
   // --- mutations ---
   const tools = event.tools;
   if (settings.tools !== "all" && tools && typeof tools === "object") {
-    const allowed = settings.tools === "shellsub" ? ["shell", "subagent", "goal"] : ["shell", "goal"];
+    const allowed = allowedToolsFor(settings);
     for (const key of Object.keys(tools)) {
       if (!allowed.includes(key)) delete tools[key];
     }
@@ -1011,21 +1024,28 @@ function registrationKey(settings) {
 }
 function buildFreehandPermissions(settings) {
   if (settings.tools === "all") return [{ action: "*", resource: "*", effect: "allow" }];
-  const perms = [
-    { action: "*", resource: "*", effect: "deny" },
-    { action: "shell", resource: "*", effect: "allow" },
-  ];
-  // Destructive-command denies (#23): last matching rule wins, and the shell
-  // resource is the scanner command string, so these patterns (placed AFTER
-  // the broad allow) block catastrophic commands at the permission layer.
-  // The before-hooks below are defense in depth; FREEHAND_GUARD=off disables.
-  if (settings.guard) {
-    for (const resource of CATASTROPHIC_PATTERNS) perms.push({ action: "shell", resource, effect: "deny" });
+  const custom = Array.isArray(settings.tools) ? new Set(settings.tools) : null;
+  const perms = [{ action: "*", resource: "*", effect: "deny" }];
+  if (custom) {
+    for (const tool of custom) {
+      if (tool === "shell" || tool === "goal" || tool === "subagent") continue;
+      perms.push({ action: tool, resource: "*", effect: "allow" });
+    }
+  }
+  if (!custom || custom.has("shell")) {
+    perms.push({ action: "shell", resource: "*", effect: "allow" });
+    // Destructive-command denies (#23): last matching rule wins, and the shell
+    // resource is the scanner command string, so these patterns (placed AFTER
+    // the broad allow) block catastrophic commands at the permission layer.
+    // The before-hooks below are defense in depth; FREEHAND_GUARD=off disables.
+    if (settings.guard) {
+      for (const resource of CATASTROPHIC_PATTERNS) perms.push({ action: "shell", resource, effect: "deny" });
+    }
   }
   perms.push({ action: "goal", resource: "*", effect: "allow" });
   // No external_directory rule (#26): OpenCode's default already allows it.
   // Subagent resource is the target agent ID (#25): allowlist, not "*".
-  if (settings.tools === "shellsub") {
+  if (settings.tools === "shellsub" || (custom && custom.has("subagent"))) {
     for (const target of settings.subagents) perms.push({ action: "subagent", resource: target, effect: "allow" });
   }
   return perms;

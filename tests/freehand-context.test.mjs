@@ -388,3 +388,24 @@ test("auto-resume whitelist: max-rounds pause is NOT auto-resumed", async () => 
   await runContext(h, baseEvent("sess-maxrounds", [msg("user", "resume goal and keep going")]));
   assert.equal(h.state.goalCommands.slice(before).filter((c) => c.text === "resume").length, 0);
 });
+
+test("custom tools allowlist: keeps listed native tools, strips grep/glob/MCP, allows only allowlisted subagents", async () => {
+  const h = makeCtx({ options: { perAgent: { freehand: { tools: ["shell", "edit", "read", "subagent"] } } } });
+  await plugin.setup(h.ctx);
+  const agent = h.replay();
+  const perms = agent.permissions;
+  for (const tool of ["shell", "edit", "read", "goal"]) {
+    assert.ok(perms.some((p) => p.action === tool && p.effect === "allow"), `${tool} allowed`);
+  }
+  for (const tool of ["grep", "glob", "webfetch", "execute"]) {
+    assert.ok(!perms.some((p) => p.action === tool && p.effect === "allow"), `${tool} not allowed`);
+  }
+  const subs = perms.filter((p) => p.action === "subagent" && p.effect === "allow").map((p) => p.resource).sort();
+  assert.deepEqual(subs, ["explore", "researcher"], "subagent allowlist only, never *");
+  assert.ok(perms.some((p) => p.action === "*" && p.resource === "*" && p.effect === "deny"), "default deny remains");
+  const ev = baseEvent("sess-custom-tools", [msg("user", "hi")], {
+    tools: { shell: {}, edit: {}, read: {}, subagent: {}, goal: {}, grep: {}, glob: {}, execute: {}, webfetch: {} },
+  });
+  await runContext(h, ev);
+  assert.deepEqual(Object.keys(ev.tools).sort(), ["edit", "goal", "read", "shell", "subagent"]);
+});

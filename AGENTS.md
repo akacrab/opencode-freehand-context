@@ -100,7 +100,9 @@ Plain-JS V2 server plugin (no build step), `Plugin` object id `freehand-context`
    `freehand` agent itself) is unchanged and always runs.
 5. **Tools option**: `options.tools` in the plugins config entry, or env
    `FREEHAND_TOOLS` (`"shell"` = shell only, `"shellsub"` = shell + subagent for the
-   allowlisted targets only, `"all"` = everything). Freehand defaults to `"shell"`
+   allowlisted targets only, `"all"` = everything, or an array of tool names for a
+   custom allowlist; `goal` is always added, unlisted tools/MCP stripped).
+   Freehand defaults to `"shell"`
    (single-tool FreeHand fidelity); delegation is opt-in — and a delegated child
    uses its own permissions, so `shellsub` is not a security boundary.
    Mode toggle file

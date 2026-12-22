@@ -32,8 +32,11 @@ delegate, set `"shellsub"` — the registered permissions then allow only the
 with its own permissions, so `shellsub` is a convenience allowlist, not a sandbox
 boundary. To enable all tools, pass the plugin option
 `{"package": "./plugins/freehand-context", "options": {"tools": "all"}}`
-(or set env `FREEHAND_TOOLS=all`). Invalid `tools` values from any source are
-ignored with a logged warning, never silently forced to a mode.
+(or set env `FREEHAND_TOOLS=all`). For a custom allowlist, pass an array of tool
+names, e.g. `perAgent.freehand.tools = ["shell", "edit", "read", "subagent"]`
+(`goal` is always included; `subagent` uses the same allowlisted targets; MCP and
+unlisted tools such as `grep`/`glob` are stripped). Invalid `tools` values from any
+source are ignored with a logged warning, never silently forced to a mode.
 
 The meter, notes/pruning, and payload-stripping features can be enabled per agent:
 set `agents` (default `["freehand"]`) plus `features`/`perAgent` in the plugin
